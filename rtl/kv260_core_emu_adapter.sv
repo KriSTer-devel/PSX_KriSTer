@@ -22,20 +22,19 @@ module kv260_core_emu_adapter (
 	assign VIDEO_ARX = emu_arx[12:0];
 	assign VIDEO_ARY = emu_ary[12:0];
 	assign VIDEO_ROTATE = 2'b00;
-	assign DIAG_OUT = 32'hA55A_02BE;
+	reg [7:0] diag_ddram_we = 8'd0, diag_ddram_rd = 8'd0, diag_sdram_ack = 8'd0;
+	always @(posedge DDRAM_CLK) begin
+		if (DDRAM_WE && !DDRAM_BUSY) diag_ddram_we <= diag_ddram_we + 8'd1;
+		if (DDRAM_DOUT_READY)        diag_ddram_rd <= diag_ddram_rd + 8'd1;
+	end
+	always @(posedge CLK_50M) begin
+		if (SDRAM_ACK) diag_sdram_ack <= diag_sdram_ack + 8'd1;
+	end
+	assign DIAG_OUT = {diag_ddram_we, diag_ddram_rd, diag_sdram_ack, DDRAM_BUSY, DDRAM_WE, DDRAM_RD, DDRAM_DOUT_READY, VGA_DE, VGA_VS, VGA_HS, SDRAM_READY};
 
 
 	wire phy_sdram_clk, phy_sdram_cke, phy_sdram_ncs, phy_sdram_nras, phy_sdram_ncas, phy_sdram_nwe, phy_sdram_dqml, phy_sdram_dqmh;
 	wire [1:0] phy_sdram_ba; wire [12:0] phy_sdram_a; wire [15:0] phy_sdram_dq; wire [15:0] phy_dq_out; wire phy_dq_oe;
-	assign phy_sdram_dq = phy_dq_oe ? phy_dq_out : 16'hZZZZ;
-	kv260_sdram_phy_bridge #(.ROW_LOW(0)) u_sdram_phy (
-		.clk(phy_sdram_clk), .rst(RESET), .sdram_cke(phy_sdram_cke), .sdram_ncs(phy_sdram_ncs),
-		.sdram_nras(phy_sdram_nras), .sdram_ncas(phy_sdram_ncas), .sdram_nwe(phy_sdram_nwe),
-		.sdram_ba(phy_sdram_ba), .sdram_a(phy_sdram_a), .sdram_dqml(phy_sdram_dqml), .sdram_dqmh(phy_sdram_dqmh),
-		.sdram_dq_in(phy_sdram_dq), .sdram_dq_out(phy_dq_out), .sdram_dq_oe(phy_dq_oe),
-		.br_addr(SDRAM_ADDR), .br_din(SDRAM_DIN), .br_dout(SDRAM_DOUT), .br_rd(SDRAM_RD),
-		.br_wr(SDRAM_WR), .br_ds(SDRAM_DS), .br_ready(SDRAM_READY), .br_ack(SDRAM_ACK)
-	);
 	emu u_core_emu (
 		.CLK_50M(CLK_50M),
 		.RESET(RESET),
@@ -75,6 +74,14 @@ module kv260_core_emu_adapter (
 		.SDRAM_nCAS(phy_sdram_ncas),
 		.SDRAM_nRAS(phy_sdram_nras),
 		.SDRAM_nWE(phy_sdram_nwe),
+		.B_SDRAM_ADDR(SDRAM_ADDR),
+		.B_SDRAM_DIN(SDRAM_DIN),
+		.B_SDRAM_DOUT(SDRAM_DOUT),
+		.B_SDRAM_RD(SDRAM_RD),
+		.B_SDRAM_WR(SDRAM_WR),
+		.B_SDRAM_DS(SDRAM_DS),
+		.B_SDRAM_READY(SDRAM_READY),
+		.B_SDRAM_ACK(SDRAM_ACK),
 		.UART_RXD(1'b1),
 		.UART_CTS(1'b0),
 		.UART_DSR(1'b0),

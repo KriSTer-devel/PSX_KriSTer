@@ -1,581 +1,453 @@
-//
-// sdram
-// Copyright (c) 2015-2019 Sorgelig
-//
-// Some parts of SDRAM code used from project:
-// http://hamsterworks.co.nz/mediawiki/index.php/Simple_SDRAM_Controller
-//
-// This source file is free software: you can redistribute it and/or modify
-// it under the terms of the GNU General Public License as published
-// by the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version. 
-//
-// This source file is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of 
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the 
-// GNU General Public License for more details.
-//
-// You should have received a copy of the GNU General Public License 
-// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+`timescale 1ns / 1ps
+// kv260_psx_sdram_shim.sv - Drop-in 32 MB HP1 DDR4-backed replacement for PSX_MiSTer rtl/sdram.sv.
+// Routes PSX ch1 (32b/cache128b/dma128b reads), ch2 (32b writes), ch3 (BIOS/EXE/cheat R/W),
+// and dmafifo (32b writes) to KV260's u_sdram_bridge (kv260_sdram_bridge, 64 KB URAM L1 + 32 MB DDR4)
+// via a 4-phase toggle CDC between clk (clk_3x, 101.67 MHz) and b_clk (CLK_50M, 50 MHz).
 
+/* verilator lint_off UNUSEDSIGNAL */
 module sdram
 (
-	input              init,        // reset to initialize RAM
-	input              clk,         // clock ~100MHz
-	input              clk_base,    // clock ~33MHz
-                      
-	input              SDRAM_EN,    // Set all output SDRAM_* signals to Z ASAP if SDRAM2_EN is 0 
-   
-	inout  reg [15:0]  SDRAM_DQ,    // 16 bit bidirectional data bus
-	output reg [12:0]  SDRAM_A,     // 13 bit multiplexed address bus
-	output             SDRAM_DQML,  // two byte masks
-	output             SDRAM_DQMH,  // 
-	output reg  [1:0]  SDRAM_BA,    // two banks
-	output             SDRAM_nCS,   // a single chip select
-	output             SDRAM_nWE,   // write enable
-	output             SDRAM_nRAS,  // row address select
-	output             SDRAM_nCAS,  // columns address select
-	output             SDRAM_CKE,   // clock enable
-	output             SDRAM_CLK,   // clock for chip
+	input              init,
+	input              clk,         // ~101.67 MHz (clk_3x)
+	input              clk_base,    // ~33.89 MHz  (clk_1x)
+	input              SDRAM_EN,
 
-	input              refreshForce,                   
-	output             ram_idle,    // used to tell the core a write command on ch2 will be accepted instantly               
+	inout  wire [15:0] SDRAM_DQ,
+	output wire [12:0] SDRAM_A,
+	output wire        SDRAM_DQML,
+	output wire        SDRAM_DQMH,
+	output wire  [1:0] SDRAM_BA,
+	output wire        SDRAM_nCS,
+	output wire        SDRAM_nWE,
+	output wire        SDRAM_nRAS,
+	output wire        SDRAM_nCAS,
+	output wire        SDRAM_CKE,
+	output wire        SDRAM_CLK,
 
-	input      [26:0]  ch1_addr,    // 25 bit address for 8bit mode. addr[0] = 0 for 16bit mode for correct operations.
-	output reg [127:0] ch1_dout,    // data output to cpu
-	output reg [31:0]  ch1_dout32,  // data output to cpu
-	input      [15:0]  ch1_din,     // data input from cpu
-	input              ch1_req,     // request
-	input              ch1_rnw,     // 1 - read, 0 - write
-	input              ch1_dma,     // 1 - read 128bit for dma
-	input      [ 1:0]  ch1_cntDMA,  // count of words-1 for dma read
-	input              ch1_cache,   // 1 - read 128bit for cache
+	input              refreshForce,
+	output wire        ram_idle,
+
+	input      [26:0]  ch1_addr,
+	output reg [127:0] ch1_dout,
+	output reg [31:0]  ch1_dout32,
+	input      [15:0]  ch1_din,
+	input              ch1_req,
+	input              ch1_rnw,
+	input              ch1_dma,
+	input      [ 1:0]  ch1_cntDMA,
+	input              ch1_cache,
 	output reg         ch1_ready,
-	output reg [ 3:0]  cache_wr,    
-	output reg [31:0]  cache_data,  
-	output reg [ 7:0]  cache_addr,  
-	output reg         dma_wr,  
-	output reg         dma_reqprocessed,  
-	output reg [31:0]  dma_data,  
+	output reg [ 3:0]  cache_wr,
+	output reg [31:0]  cache_data,
+	output reg [ 7:0]  cache_addr,
+	output reg         dma_wr,
+	output reg         dma_reqprocessed,
+	output reg [31:0]  dma_data,
 
-	input      [26:0]  ch2_addr,    // 25 bit address for 8bit mode. addr[0] = 0 for 16bit mode for correct operations.
-	output reg [31:0]  ch2_dout,    // data output to cpu
-	input      [31:0]  ch2_din,     // data input from cpu
-	input              ch2_req,     // request
-	input              ch2_rnw,     // 1 - read, 0 - write
-   input      [3:0]   ch2_be,      
+	input      [26:0]  ch2_addr,
+	output reg [31:0]  ch2_dout,
+	input      [31:0]  ch2_din,
+	input              ch2_req,
+	input              ch2_rnw,
+	input      [3:0]   ch2_be,
 	output reg         ch2_ready,
-                      
-	input      [26:0]  ch3_addr,    // 25 bit address for 8bit mode. addr[0] = 0 for 16bit mode for correct operations.
-	output reg [31:0]  ch3_dout,    // data output to cpu
-	input      [31:0]  ch3_din,     // data input from cpu
-	input              ch3_req,     // request
-	input              ch3_rnw,     // 1 - read, 0 - write
+
+	input      [26:0]  ch3_addr,
+	output reg [31:0]  ch3_dout,
+	input      [31:0]  ch3_din,
+	input              ch3_req,
+	input              ch3_rnw,
 	input      [3:0]   ch3_be,
 	output reg         ch3_ready,
 
-	input      [26:0]  dmafifo_adr,   
-	input      [31:0]  dmafifo_data, 
-	input              dmafifo_empty, 
-	output reg         dmafifo_read
+	input      [26:0]  dmafifo_adr,
+	input      [31:0]  dmafifo_data,
+	input              dmafifo_empty,
+	output reg         dmafifo_read,
+
+	// Direct connection to kv260_sdram_bridge (CLK_50M domain)
+	input  wire        b_clk,
+	output reg  [25:0] b_addr,
+	output reg  [15:0] b_din,
+	input  wire [15:0] b_dout,
+	output reg         b_rd,
+	output reg         b_wr,
+	output reg  [1:0]  b_ds,
+	input  wire        b_ready,
+	input  wire        b_ack
 );
-reg [15:0] kv260_sdram_dq_out;
-reg kv260_sdram_dq_oe;
-assign SDRAM_DQ = kv260_sdram_dq_oe ? kv260_sdram_dq_out : 16'hZZZZ;
 
+	// Tie off unused physical SDRAM pins
+	assign SDRAM_DQ   = 16'hZZZZ;
+	assign SDRAM_A    = 13'd0;
+	assign SDRAM_DQML = 1'b1;
+	assign SDRAM_DQMH = 1'b1;
+	assign SDRAM_BA   = 2'd0;
+	assign SDRAM_nCS  = 1'b1;
+	assign SDRAM_nWE  = 1'b1;
+	assign SDRAM_nRAS = 1'b1;
+	assign SDRAM_nCAS = 1'b1;
+	assign SDRAM_CKE  = 1'b0;
+	assign SDRAM_CLK  = 1'b0;
 
-assign SDRAM_nCS  = chip;
-assign SDRAM_nRAS = command[2];
-assign SDRAM_nCAS = command[1];
-assign SDRAM_nWE  = command[0];
-assign SDRAM_CKE  = 1;
-assign {SDRAM_DQMH,SDRAM_DQML} = SDRAM_A[12:11];
+	// -------------------------------------------------------------------------
+	// 1. clk_base (clk_1x) <-> clk (clk_3x) phase alignment & ready/DMA outputs
+	// -------------------------------------------------------------------------
+	reg clk1xToggle = 1'b0;
+	reg clk1xToggle3x = 1'b0;
+	reg clk3xIndex = 1'b0;
 
-localparam BURST_LENGTH        = 8;
-//(BURST_LENGTH == 8) ? 3'b011 : (BURST_LENGTH == 4) ? 3'b010 : (BURST_LENGTH == 2) ? 3'b001 : 3'b000;  // 000=1, 001=2, 010=4, 011=8
-// we do 4 bursts of 2 words(16bit) for every read. The reason is that a burst of 8 will wrap inside the page. e.g. reading address 6,7,8,.. is not possible, it will read 6,7,0,.. instead
-// as bursts of 2 can be done back-to-back, this does not have any latency or bandwidth penalty compared to full 8 word burst
-localparam BURST_CODE          = 3'b001;   
-localparam ACCESS_TYPE         = 1'b0;     // 0=sequential, 1=interleaved
-localparam CAS_LATENCY         = 3'd2;     // 2 for < 100MHz, 3 for >100MHz
-localparam OP_MODE             = 2'b00;    // only 00 (standard operation) allowed
-localparam NO_WRITE_BURST      = 1'b1;     // 0= write burst enabled, 1=only single access write
-localparam MODE                = {3'b000, NO_WRITE_BURST, OP_MODE, CAS_LATENCY, ACCESS_TYPE, BURST_CODE};
+	reg ch1_ready_rc = 1'b0;
+	reg ch2_ready_rc = 1'b0;
+	reg ch3_ready_rc = 1'b0;
+	reg dma_reqproc_rc = 1'b0;
+	reg dma_done_rc = 1'b0;
+	reg [1:0] dma_count_rc = 2'd0;
+	reg [1:0] dma_count = 2'd0;
+	reg [1:0] dma_counter = 2'd0;
+	reg dma_ack_1x = 1'b0;
+	reg ram_idle_1x = 1'b1;
 
-localparam sdram_startup_cycles= 14'd12100;// 100us, plus a little more, @ 100MHz
-localparam cycles_per_refresh  = 14'd780;  // (64000*100)/8192-1 Calc'd as (64ms @ 100MHz)/8192 rose
-localparam startup_refresh_max = 14'b11111111111111;
+	assign ram_idle = ram_idle_1x;
 
-// SDRAM commands
-wire [2:0] CMD_NOP             = 3'b111;
-wire [2:0] CMD_ACTIVE          = 3'b011;
-wire [2:0] CMD_READ            = 3'b101;
-wire [2:0] CMD_WRITE           = 3'b100;
-wire [2:0] CMD_PRECHARGE       = 3'b010;
-wire [2:0] CMD_AUTO_REFRESH    = 3'b001;
-wire [2:0] CMD_LOAD_MODE       = 3'b000;
+	always @(posedge clk_base) begin
+		clk1xToggle      <= ~clk1xToggle;
+		ch1_ready        <= ch1_ready_rc;
+		ch2_ready        <= ch2_ready_rc;
+		ch3_ready        <= ch3_ready_rc;
+		dma_reqprocessed <= dma_reqproc_rc;
 
-reg [13:0] refresh_count = startup_refresh_max - sdram_startup_cycles;
-reg  [2:0] command;
-reg        chip;
+		if (ch1_ready_rc) begin
+			ch1_dout32 <= ch1_dout[31:0];
+		end
 
-localparam STATE_STARTUP = 0;
-localparam STATE_WAIT    = 1;
-localparam STATE_RW1     = 2;
-localparam STATE_RW2     = 3;
-localparam STATE_IDLE    = 4;
-localparam STATE_IDLE_1  = 5;
-localparam STATE_IDLE_2  = 6;
-localparam STATE_IDLE_3  = 7;
-localparam STATE_IDLE_4  = 8;
-localparam STATE_IDLE_5  = 9;
-localparam STATE_IDLE_6  = 10;
-localparam STATE_IDLE_7  = 11;
-localparam STATE_IDLE_8  = 12;
-localparam STATE_IDLE_9  = 13;
-localparam STATE_RFSH    = 14;
+		dma_wr     <= 1'b0;
+		dma_ack_1x <= 1'b0;
+		if (dma_wr) begin
+			if (dma_counter < dma_count) begin
+				dma_wr      <= 1'b1;
+				dma_counter <= dma_counter + 2'd1;
+				if (dma_counter == 2'd0) dma_data <= ch1_dout[ 63:32];
+				if (dma_counter == 2'd1) dma_data <= ch1_dout[ 95:64];
+				if (dma_counter == 2'd2) dma_data <= ch1_dout[127:96];
+			end
+		end
+		if (dma_done_rc) begin
+			dma_ack_1x  <= 1'b1;
+			dma_wr      <= 1'b1;
+			dma_data    <= ch1_dout[31:0];
+			dma_counter <= 2'd0;
+			dma_count   <= dma_count_rc;
+		end
+	end
 
-reg clk1xToggle     = 0;
-reg clk1xToggle3X   = 0;
-reg clk1xToggle3X_1 = 0;
-reg clk3xIndex      = 0;
+	// -------------------------------------------------------------------------
+	// 2. 4-phase toggle CDC between clk (clk_3x) and b_clk (CLK_50M)
+	// -------------------------------------------------------------------------
+	reg        cdc_req_tog   = 1'b0;
+	reg [25:0] cdc_req_addr  = 26'd0;
+	reg [15:0] cdc_req_din   = 16'd0;
+	reg [1:0]  cdc_req_ds    = 2'b11;
+	reg        cdc_req_wr    = 1'b0;
 
-reg ram_idleNext    = 0;
+	(* ASYNC_REG = "TRUE" *) reg cdc_req_s1 = 1'b0, cdc_req_s2 = 1'b0;
+	reg        cdc_req_seen  = 1'b0;
+	reg        cdc_ack_tog   = 1'b0;
+	reg [15:0] cdc_ack_dout  = 16'd0;
+	reg [1:0]  b_st          = 2'd0; // 0=IDLE, 1=WAIT_READY, 2=WAIT_ACK
 
-assign ram_idle = ram_idleNext && !ch3_req;
+	always @(posedge b_clk) begin
+		cdc_req_s1 <= cdc_req_tog;
+		cdc_req_s2 <= cdc_req_s1;
+		b_rd <= 1'b0;
+		b_wr <= 1'b0;
 
-reg [10:0] lastbank;
+		case (b_st)
+			2'd0: begin
+				if (cdc_req_s2 != cdc_req_seen) begin
+					cdc_req_seen <= cdc_req_s2;
+					b_addr <= cdc_req_addr;
+					b_din  <= cdc_req_din;
+					b_ds   <= cdc_req_ds;
+					if (b_ready) begin
+						b_rd <= ~cdc_req_wr;
+						b_wr <=  cdc_req_wr;
+						b_st <= 2'd2;
+					end else begin
+						b_st <= 2'd1;
+					end
+				end
+			end
+			2'd1: begin
+				if (b_ready) begin
+					b_rd <= ~cdc_req_wr;
+					b_wr <=  cdc_req_wr;
+					b_st <= 2'd2;
+				end
+			end
+			2'd2: begin
+				if (b_ack) begin
+					cdc_ack_dout <= b_dout;
+					cdc_ack_tog  <= ~cdc_ack_tog;
+					b_st         <= 2'd0;
+				end
+			end
+			default: b_st <= 2'd0;
+		endcase
+	end
 
-// ch3 buffered for timing closure
-reg [26:0]  ch3buf_addr;
-reg [31:0]  ch3buf_din; 
-reg         ch3buf_rnw; 
-reg [3:0]   ch3buf_be;
+	(* ASYNC_REG = "TRUE" *) reg cdc_ack_s1 = 1'b0, cdc_ack_s2 = 1'b0;
 
-always @(posedge clk_base) begin
+	// -------------------------------------------------------------------------
+	// 3. Main PSX SDRAM request arbiter & halfword sequencer (clk = clk_3x)
+	// -------------------------------------------------------------------------
+	localparam [2:0] ST_IDLE     = 3'd0;
+	localparam [2:0] ST_ISSUE    = 3'd1;
+	localparam [2:0] ST_WAIT_CDC = 3'd2;
+	localparam [2:0] ST_FINISH   = 3'd3;
 
-   ch1_ready <= ch1_ready_ramclock;
-	ch2_ready <= ch2_ready_ramclock;
-	ch3_ready <= ch3_ready_ramclock;
+	reg [2:0]  st = ST_IDLE;
+	reg [1:0]  cur_ch = 2'd0; // 0=ch1, 1=ch2, 2=ch3, 3=dmafifo
+	reg [25:0] cur_addr = 26'd0;
+	reg [31:0] cur_wdata = 32'd0;
+	reg [3:0]  cur_be = 4'b1111;
+	reg        cur_wr = 1'b0;
+	reg        cur_cache = 1'b0;
+	reg        cur_dma = 1'b0;
+	reg [3:0]  cur_cache_mask = 4'b0001;
+	reg [2:0]  hw_idx = 3'd0;    // 0..7 halfwords
+	reg [2:0]  hw_total = 3'd1;  // last halfword index (1 for 32b, 7 for 128b)
 
-	dma_reqprocessed <= dma_reqprocessed_ramclock;
-   
-   clk1xToggle <= !clk1xToggle;
-      
-   ram_idleNext <= 0;
-   if (state == STATE_IDLE || state == STATE_IDLE_1 || state == STATE_IDLE_2 || (state == STATE_RW1 && saved_wr) || state == STATE_RW2) begin
-      if (refresh_count < (cycles_per_refresh - 14'd16) && !ch1_rq && !ch2_rq && !ch3_rq) begin
-         ram_idleNext <= 1;
-      end
-   end
-   
-   if (ch1_ready_ramclock) begin
-      ch1_dout32 <= ch1_dout[31:0];
-   end
-   
-   dma_wr  <= 0;
-   dma_ack <= 0;
+	reg        ch1_rq = 1'b0, ch2_rq = 1'b0, ch3_rq = 1'b0;
+	reg [26:0] ch1buf_addr = 27'd0;
+	reg [15:0] ch1buf_din  = 16'd0;
+	reg        ch1buf_rnw  = 1'b1;
+	reg        ch1buf_dma  = 1'b0;
+	reg [1:0]  ch1buf_cnt  = 2'd0;
+	reg        ch1buf_cache = 1'b0;
+	reg [26:0] ch2buf_addr = 27'd0;
+	reg [31:0] ch2buf_din  = 32'd0;
+	reg        ch2buf_rnw  = 1'b0;
+	reg [3:0]  ch2buf_be   = 4'd0;
+	reg [26:0] ch3buf_addr = 27'd0;
+	reg [31:0] ch3buf_din  = 32'd0;
+	reg        ch3buf_rnw  = 1'b0;
+	reg [3:0]  ch3buf_be   = 4'd0;
+	reg        cdc_wait_tog = 1'b0;
 
-   if (dma_wr) begin
-      if (dma_counter < dma_count) begin
-         dma_wr      <= 1;
-         dma_counter <= dma_counter + 1'b1;
-         if (dma_counter == 0) dma_data <= ch1_dout[ 63:32];
-         if (dma_counter == 1) dma_data <= ch1_dout[ 95:64];
-         if (dma_counter == 2) dma_data <= ch1_dout[127:96];
-      end
-   end
-   
-   if (dma_done) begin
-      dma_ack     <= 1;
-      dma_wr      <= 1;
-      dma_data    <= ch1_dout[31:0];
-      dma_counter <= 0;
-      dma_count   <= dma_count_3x;
-   end
-   
-end
+	always @(posedge clk) begin
+		cdc_ack_s1 <= cdc_ack_tog;
+		cdc_ack_s2 <= cdc_ack_s1;
 
-reg ch1_ready_ramclock = 0;
-reg ch2_ready_ramclock = 0;
-reg ch3_ready_ramclock = 0;
-reg refreshForce_1 = 0;
+		clk1xToggle3x <= clk1xToggle;
+		clk3xIndex    <= (clk1xToggle3x != clk1xToggle);
 
-reg cache_buffer      = 0;
-reg cache_buffer_next = 0;
+		// Capture clk_1x requests and their payload registers on clk_1x edge
+		ch1_rq <= ch1_rq | (ch1_req & clk3xIndex);
+		ch2_rq <= ch2_rq | (ch2_req & clk3xIndex);
+		ch3_rq <= ch3_rq | (ch3_req & clk3xIndex);
+		if (ch1_req & clk3xIndex) begin
+			ch1buf_addr  <= ch1_addr;
+			ch1buf_din   <= ch1_din;
+			ch1buf_rnw   <= ch1_rnw;
+			ch1buf_dma   <= ch1_dma;
+			ch1buf_cnt   <= ch1_cntDMA;
+			ch1buf_cache <= ch1_cache;
+		end
+		if (ch2_req & clk3xIndex) begin
+			ch2buf_addr  <= ch2_addr;
+			ch2buf_din   <= ch2_din;
+			ch2buf_rnw   <= ch2_rnw;
+			ch2buf_be    <= ch2_be;
+		end
+		if (ch3_req & clk3xIndex) begin
+			ch3buf_addr  <= ch3_addr;
+			ch3buf_din   <= ch3_din;
+			ch3buf_rnw   <= ch3_rnw;
+			ch3buf_be    <= ch3_be;
+		end
 
-reg cache_done_0  = 0;
-reg cache_done_1  = 0;
-reg cache_done_2  = 0;
-reg cache_done_3  = 0;
-reg [3:0] cache_wr_next = 0;
+		// Clear ramclock flags once observed by clk_1x
+		if (ch1_ready)        ch1_ready_rc   <= 1'b0;
+		if (ch2_ready)        ch2_ready_rc   <= 1'b0;
+		if (ch3_ready)        ch3_ready_rc   <= 1'b0;
+		if (dma_reqprocessed) dma_reqproc_rc <= 1'b0;
+		if (dma_ack_1x)       dma_done_rc    <= 1'b0;
 
-reg       dma_buffer    = 0;
-reg       dma_done      = 0;
-reg       dma_ack       = 0;
-reg [1:0] dma_count_3x  = 0;
-reg [1:0] dma_count     = 0;
-reg [1:0] dma_counter   = 0;
-reg       dma_reqprocessed_ramclock = 0;
+		cache_wr     <= 4'b0000;
+		dmafifo_read <= 1'b0;
+		ram_idle_1x  <= (st == ST_IDLE) && !ch1_rq && !ch2_rq && !ch3_rq && dmafifo_empty;
 
-reg  [3:0] state = STATE_STARTUP;
+		if (init) begin
+			st             <= ST_IDLE;
+			ch1_rq         <= 1'b0;
+			ch2_rq         <= 1'b0;
+			ch3_rq         <= 1'b0;
+			ch1_ready_rc   <= 1'b0;
+			ch2_ready_rc   <= 1'b0;
+			ch3_ready_rc   <= 1'b0;
+			dma_reqproc_rc <= 1'b0;
+			dma_done_rc    <= 1'b0;
+		end else begin
+			case (st)
+				ST_IDLE: begin
+					if (ch1_ready_rc || ch2_ready_rc || ch3_ready_rc || dma_done_rc || dma_reqproc_rc || dma_wr) begin
+						// Wait for clk_base (clk_1x) to observe previous completion pulse
+					end else if (!dmafifo_empty) begin
+						cur_ch       <= 2'd3;
+						cur_addr     <= {dmafifo_adr[25:2], 2'b00};
+						cur_wdata    <= dmafifo_data;
+						cur_be       <= 4'b1111;
+						cur_wr       <= 1'b1;
+						cur_cache    <= 1'b0;
+						cur_dma      <= 1'b0;
+						hw_idx       <= 3'd0;
+						hw_total     <= 3'd1;
+						dmafifo_read <= 1'b1;
+						st           <= ST_ISSUE;
+					end else if (ch1_rq) begin
+						cur_ch         <= 2'd0;
+						cur_addr       <= {ch1buf_addr[25:2], 2'b00};
+						cur_wdata      <= {16'd0, ch1buf_din};
+						cur_be         <= 4'b1111;
+						cur_wr         <= ~ch1buf_rnw;
+						cur_cache      <= ch1buf_cache;
+						cur_dma        <= ch1buf_dma;
+						cache_addr     <= ch1buf_addr[11:4];
+						cur_cache_mask <= (ch1buf_addr[3:2] == 2'b00) ? 4'b0001 :
+						                  (ch1buf_addr[3:2] == 2'b01) ? 4'b0010 :
+						                  (ch1buf_addr[3:2] == 2'b10) ? 4'b0100 : 4'b1000;
+						dma_reqproc_rc <= ch1buf_dma;
+						dma_count_rc   <= ch1buf_cnt;
+						hw_idx         <= 3'd0;
+						hw_total       <= ch1buf_cache ? 3'd7 :
+						                  ch1buf_dma   ? {ch1buf_cnt, 1'b1} : 3'd1;
+						ch1_rq         <= 1'b0;
+						st             <= ST_ISSUE;
+					end else if (ch2_rq) begin
+						cur_ch       <= 2'd1;
+						cur_addr     <= {ch2buf_addr[25:2], 2'b00};
+						cur_wdata    <= ch2buf_din;
+						cur_be       <= ch2buf_be;
+						cur_wr       <= ~ch2buf_rnw;
+						cur_cache    <= 1'b0;
+						cur_dma      <= 1'b0;
+						hw_idx       <= 3'd0;
+						hw_total     <= 3'd1;
+						ch2_rq       <= 1'b0;
+						st           <= ST_ISSUE;
+					end else if (ch3_rq) begin
+						cur_ch       <= 2'd2;
+						cur_addr     <= {ch3buf_addr[25:2], 2'b00};
+						cur_wdata    <= ch3buf_din;
+						cur_be       <= ch3buf_be;
+						cur_wr       <= ~ch3buf_rnw;
+						cur_cache    <= 1'b0;
+						cur_dma      <= 1'b0;
+						hw_idx       <= 3'd0;
+						hw_total     <= 3'd1;
+						ch3_rq       <= 1'b0;
+						st           <= ST_ISSUE;
+					end
+				end
 
-reg ch1_rq, ch2_rq, ch3_rq, refreshForce_req;
-reg saved_wr;
-reg saved_128read = 0;
+				ST_ISSUE: begin
+					// Skip masked-off write halfwords (be == 2'b00)
+					if (cur_wr && ((hw_idx[0] == 1'b0 && cur_be[1:0] == 2'b00) ||
+					               (hw_idx[0] == 1'b1 && cur_be[3:2] == 2'b00))) begin
+						if (hw_idx == hw_total) begin
+							st <= ST_FINISH;
+						end else begin
+							hw_idx <= hw_idx + 3'd1;
+						end
+					end else begin
+						// Original PSX sdram.sv uses 4 sequential BL=2 bursts (linear +2 halfwords, no 16B wrap)
+						cdc_req_addr <= cur_addr + {22'd0, hw_idx, 1'b0};
+						cdc_req_din  <= hw_idx[0] ? cur_wdata[31:16] : cur_wdata[15:0];
+						cdc_req_ds   <= cur_wr ? (hw_idx[0] ? cur_be[3:2] : cur_be[1:0]) : 2'b11;
+						cdc_req_wr   <= cur_wr;
+						cdc_wait_tog <= ~cdc_ack_s2;
+						cdc_req_tog  <= ~cdc_req_tog;
+						st           <= ST_WAIT_CDC;
+					end
+				end
 
-reg [CAS_LATENCY+BURST_LENGTH:0] data_ready_delay1, data_ready_delay2, data_ready_delay3;
+				ST_WAIT_CDC: begin
+					if (cdc_ack_s2 == cdc_wait_tog) begin
+						if (!cur_wr) begin
+							if (cur_ch == 2'd0) begin
+								case (hw_idx)
+									3'd0: ch1_dout[ 15:  0] <= cdc_ack_dout;
+									3'd1: begin
+										ch1_dout[ 31: 16] <= cdc_ack_dout;
+										if (cur_cache) begin
+											cache_data     <= {cdc_ack_dout, ch1_dout[15:0]};
+											cache_wr       <= cur_cache_mask;
+											cur_cache_mask <= {cur_cache_mask[2:0], 1'b0};
+										end
+									end
+									3'd2: ch1_dout[ 47: 32] <= cdc_ack_dout;
+									3'd3: begin
+										ch1_dout[ 63: 48] <= cdc_ack_dout;
+										if (cur_cache) begin
+											cache_data     <= {cdc_ack_dout, ch1_dout[47:32]};
+											cache_wr       <= cur_cache_mask;
+											cur_cache_mask <= {cur_cache_mask[2:0], 1'b0};
+										end
+									end
+									3'd4: ch1_dout[ 79: 64] <= cdc_ack_dout;
+									3'd5: begin
+										ch1_dout[ 95: 80] <= cdc_ack_dout;
+										if (cur_cache) begin
+											cache_data     <= {cdc_ack_dout, ch1_dout[79:64]};
+											cache_wr       <= cur_cache_mask;
+											cur_cache_mask <= {cur_cache_mask[2:0], 1'b0};
+										end
+									end
+									3'd6: ch1_dout[111: 96] <= cdc_ack_dout;
+									3'd7: begin
+										ch1_dout[127:112] <= cdc_ack_dout;
+										if (cur_cache) begin
+											cache_data     <= {cdc_ack_dout, ch1_dout[111:96]};
+											cache_wr       <= cur_cache_mask;
+											cur_cache_mask <= {cur_cache_mask[2:0], 1'b0};
+										end
+									end
+								endcase
+							end else if (cur_ch == 2'd1) begin
+								if (hw_idx[0] == 1'b0) ch2_dout[15:0]  <= cdc_ack_dout;
+								else                   ch2_dout[31:16] <= cdc_ack_dout;
+							end else if (cur_ch == 2'd2) begin
+								if (hw_idx[0] == 1'b0) ch3_dout[15:0]  <= cdc_ack_dout;
+								else                   ch3_dout[31:16] <= cdc_ack_dout;
+							end
+						end
 
-reg [12:0] cas_addr;
-reg [31:0] saved_data;
-reg  [3:0] saved_be;
-reg [15:0] dq_reg;
+						if (hw_idx == hw_total) begin
+							st <= ST_FINISH;
+						end else begin
+							hw_idx <= hw_idx + 3'd1;
+							st     <= ST_ISSUE;
+						end
+					end
+				end
 
-reg [1:0] ch;
+				ST_FINISH: begin
+					if (cur_ch == 2'd0) begin
+						if (cur_dma) dma_done_rc  <= 1'b1;
+						else         ch1_ready_rc <= 1'b1;
+					end else if (cur_ch == 2'd1) begin
+						ch2_ready_rc <= 1'b1;
+					end else if (cur_ch == 2'd2) begin
+						ch3_ready_rc <= 1'b1;
+					end
+					st <= ST_IDLE;
+				end
 
-always @(posedge clk) begin
-  
-   clk1xToggle3X   <= clk1xToggle;
-   clk1xToggle3X_1 <= clk1xToggle3X;
-   clk3xIndex      <= clk1xToggle3X_1 == clk1xToggle;
-	
-	ch1_rq <= ch1_rq | (ch1_req & clk3xIndex);
-	ch2_rq <= ch2_rq | (ch2_req & clk3xIndex);
-	ch3_rq <= ch3_rq | (ch3_req & clk3xIndex);
-   
-   ch3buf_addr <= ch3_addr;
-   ch3buf_din  <= ch3_din;
-   ch3buf_rnw  <= ch3_rnw;
-   ch3buf_be   <= ch3_be;
-	
-	if (ch1_ready) ch1_ready_ramclock <= 0;
-	if (ch2_ready) ch2_ready_ramclock <= 0;
-	if (ch3_ready) ch3_ready_ramclock <= 0;
-	
-	if (dma_ack) dma_done <= 0;
-
-	if (dma_reqprocessed) dma_reqprocessed_ramclock <= 0;
-
-	dmafifo_read <= 0;
-
-	refreshForce_1 <= refreshForce;
-	refreshForce_req <= refreshForce_req | (refreshForce & ~refreshForce_1);
-
-	refresh_count <= refresh_count+1'b1;
-
-	data_ready_delay1 <= data_ready_delay1>>1;
-	data_ready_delay2 <= data_ready_delay2>>1;
-	data_ready_delay3 <= data_ready_delay3>>1;
-
-	dq_reg <= SDRAM_DQ;
-   
-   cache_wr     <= 0;
-   cache_done_0 <= 0;
-   cache_done_1 <= 0;
-   cache_done_2 <= 0;
-   cache_done_3 <= 0;
-   if (cache_done_0) begin cache_data <= ch1_dout[ 31: 0]; cache_wr <= cache_wr_next; cache_wr_next <= { cache_wr_next[2:0], 1'b0 }; end
-   if (cache_done_1) begin cache_data <= ch1_dout[ 63:32]; cache_wr <= cache_wr_next; cache_wr_next <= { cache_wr_next[2:0], 1'b0 }; end
-   if (cache_done_2) begin cache_data <= ch1_dout[ 95:64]; cache_wr <= cache_wr_next; cache_wr_next <= { cache_wr_next[2:0], 1'b0 }; end
-   if (cache_done_3) begin cache_data <= ch1_dout[127:96]; cache_wr <= cache_wr_next; cache_wr_next <= { cache_wr_next[2:0], 1'b0 }; end
-      
-   if(data_ready_delay1[7]) ch1_dout[ 15: 00]  <= dq_reg;
-   if(data_ready_delay1[6]) ch1_dout[ 31: 16]  <= dq_reg;
-   if(data_ready_delay1[5]) ch1_dout[ 47: 32]  <= dq_reg;
-   if(data_ready_delay1[4]) ch1_dout[ 63: 48]  <= dq_reg;
-   if(data_ready_delay1[3]) ch1_dout[ 79: 64]  <= dq_reg;
-   if(data_ready_delay1[2]) ch1_dout[ 95: 80]  <= dq_reg;
-   if(data_ready_delay1[1]) ch1_dout[111: 96]  <= dq_reg;
-   if(data_ready_delay1[0]) ch1_dout[127:112]  <= dq_reg;
-   if(data_ready_delay1[6] && ~dma_buffer && ~cache_buffer_next) ch1_ready_ramclock <= 1;
-   if(data_ready_delay1[4] && cache_buffer_next)                 ch1_ready_ramclock <= 1;
-   if(data_ready_delay1[6] && dma_buffer)                        dma_done <= 1;
-
-   if(data_ready_delay1[7]) cache_buffer_next <= cache_buffer;
-   if(data_ready_delay1[6] && cache_buffer_next) cache_done_0 <= 1;
-   if(data_ready_delay1[4] && cache_buffer_next) cache_done_1 <= 1;
-   if(data_ready_delay1[2] && cache_buffer_next) cache_done_2 <= 1;
-   if(data_ready_delay1[0] && cache_buffer_next) cache_done_3 <= 1;
-
-	if(data_ready_delay2[7]) ch2_dout[15:00]    <= dq_reg;
-	if(data_ready_delay2[6]) ch2_dout[31:16]    <= dq_reg;
-	if(data_ready_delay2[2]) ch2_ready_ramclock <= 1;
-
-	if(data_ready_delay3[7]) ch3_dout[15:00]    <= dq_reg;
-	if(data_ready_delay3[6]) ch3_dout[31:16]    <= dq_reg;
-	if(data_ready_delay3[2]) ch3_ready_ramclock <= 1;
-
-	kv260_sdram_dq_oe <= 1'b0;
-   
-   if (SDRAM_EN) begin
-   
-      command <= CMD_NOP;
-      case (state)
-         STATE_STARTUP: begin
-            SDRAM_A    <= 0;
-            SDRAM_BA   <= 0;
-   
-            if (refresh_count == (startup_refresh_max-64)) chip <= 0;
-            if (refresh_count == (startup_refresh_max-32)) chip <= 1;
-   
-            // All the commands during the startup are NOPS, except these
-            if (refresh_count == startup_refresh_max-63 || refresh_count == startup_refresh_max-31) begin
-               // ensure all rows are closed
-               command     <= CMD_PRECHARGE;
-               SDRAM_A[10] <= 1;  // all banks
-               SDRAM_BA    <= 2'b00;
-            end
-            if (refresh_count == startup_refresh_max-55 || refresh_count == startup_refresh_max-23) begin
-               // these refreshes need to be at least tREF (66ns) apart
-               command     <= CMD_AUTO_REFRESH;
-            end
-            if (refresh_count == startup_refresh_max-47 || refresh_count == startup_refresh_max-15) begin
-               command     <= CMD_AUTO_REFRESH;
-            end
-            if (refresh_count == startup_refresh_max-39 || refresh_count == startup_refresh_max-7) begin
-               // Now load the mode register
-               command     <= CMD_LOAD_MODE;
-               SDRAM_A     <= MODE;
-            end
-   
-            if (!refresh_count) begin
-               state   <= STATE_IDLE;
-               refresh_count <= 0;
-            end
-         end
-   
-         STATE_IDLE_9: begin
-            state <= STATE_IDLE_8;
-            if (saved_128read) begin
-               cas_addr[8:0] <= cas_addr[8:0] + 2'd2;
-            end
-         end
-         
-         STATE_IDLE_8: begin
-            state   <= STATE_IDLE_7;
-            if (saved_128read) begin
-               command <= CMD_READ;
-               SDRAM_A <= cas_addr;
-            end
-         end
-         
-         STATE_IDLE_7: begin
-            state <= STATE_IDLE_6;
-            if (saved_128read) begin
-               cas_addr[8:0] <= cas_addr[8:0] + 2'd2;
-            end
-         end
-         
-         STATE_IDLE_6: begin 
-            state <= STATE_IDLE_5;
-            if (saved_128read) begin
-               command <= CMD_READ;
-               SDRAM_A <= cas_addr;
-            end
-         end
-         
-         STATE_IDLE_5: begin 
-            state <= STATE_IDLE_4;
-            if (saved_128read) begin
-               cas_addr[8:0] <= cas_addr[8:0] + 2'd2;
-            end
-         end
-         
-         STATE_IDLE_4: begin
-            state <= STATE_IDLE_3;
-            if (saved_128read) begin
-               command       <= CMD_READ;
-               SDRAM_A       <= cas_addr;
-               saved_128read <= 0;
-            end
-         end
-         
-         STATE_IDLE_3: begin
-            state <= STATE_IDLE_2;
-         end
-         
-         STATE_IDLE_2: begin
-            state <= STATE_IDLE_1;
-         end
-         
-         STATE_IDLE_1: begin
-            state      <= STATE_IDLE;
-            // mask possible refresh to reduce colliding.
-            if (refresh_count > cycles_per_refresh) begin
-               //------------------------------------------------------------------------
-               //-- Start the refresh cycle. 
-               //-- This tasks tRFC (66ns), so 7 idle cycles are needed @ 120MHz
-               //------------------------------------------------------------------------
-               state    <= STATE_RFSH;
-               command  <= CMD_AUTO_REFRESH;
-               chip     <= 0;
-               refresh_count <= refresh_count - cycles_per_refresh + 1'd1;
-            end
-         end
-   
-         STATE_RFSH: begin
-            state    <= STATE_IDLE_5;
-            command  <= CMD_AUTO_REFRESH;
-            chip     <= 1;
-         end
-   
-         STATE_IDLE: begin
-            saved_128read <= 0;
-            if (refreshForce_req || refresh_count > cycles_per_refresh) begin
-               state            <= STATE_RFSH;
-               command          <= CMD_AUTO_REFRESH;
-               chip             <= 0;
-               refreshForce_req <= 0;
-               if (refresh_count > cycles_per_refresh)
-                  refresh_count <= refresh_count - cycles_per_refresh + 1'd1;
-               else
-                  refresh_count <= 14'd0;
-               
-            end else if(~dmafifo_empty) begin
-               {cas_addr[12:9],SDRAM_BA,SDRAM_A,cas_addr[8:0]} <= {2'b00, 1'b0, dmafifo_adr[25:1]};
-               chip         <= dmafifo_adr[26];
-               saved_data   <= dmafifo_data;
-               saved_wr     <= 1'b1;
-               saved_be     <= 4'b1111;
-               ch           <= 1;
-               command      <= CMD_ACTIVE;
-               state        <= STATE_WAIT;
-               dmafifo_read <= 1'b1;
-               lastbank     <= dmafifo_adr[20:10];
-            end else if(ch1_req | ch1_rq) begin
-               {cas_addr[12:9],SDRAM_BA,SDRAM_A,cas_addr[8:0]} <= {2'b00, 1'b1, ch1_addr[25:1]};
-               chip         <= ch1_addr[26];
-               saved_data   <= ch1_din;
-               saved_wr     <= ~ch1_rnw;
-               ch           <= 0;
-               ch1_rq       <= 0;
-               command      <= CMD_ACTIVE;
-               state        <= STATE_WAIT;
-
-               cache_buffer <= ch1_cache;
-               cache_addr   <= ch1_addr[11:4];
-               if (ch1_addr[3:2] == 2'b00) cache_wr_next <= 4'b0001;
-               if (ch1_addr[3:2] == 2'b01) cache_wr_next <= 4'b0010;
-               if (ch1_addr[3:2] == 2'b10) cache_wr_next <= 4'b0100;
-               if (ch1_addr[3:2] == 2'b11) cache_wr_next <= 4'b1000;
-               
-               dma_buffer                <= ch1_dma;
-               dma_reqprocessed_ramclock <= ch1_dma;
-               dma_count_3x              <= ch1_cntDMA;
-               
-               saved_128read <= ch1_dma | ch1_cache;
-               
-            end else if(ch2_req | ch2_rq) begin
-               {cas_addr[12:9],SDRAM_BA,SDRAM_A,cas_addr[8:0]} <= {~ch2_be[1:0], ch2_rnw, ch2_addr[25:1]};
-               chip       <= ch2_addr[26];
-               saved_data <= ch2_din;
-               saved_wr   <= ~ch2_rnw;
-               saved_be   <= ch2_be;
-               ch         <= 1;
-               ch2_rq     <= 0;
-               command    <= CMD_ACTIVE;
-               state      <= STATE_WAIT;
-               ch2_ready_ramclock <= 1;
-            end else if(ch3_rq) begin
-               {cas_addr[12:9],SDRAM_BA,SDRAM_A,cas_addr[8:0]} <= {~ch3buf_be[1:0], ch3buf_rnw, ch3buf_addr[25:1]};
-               chip       <= ch3buf_addr[26];
-               saved_data <= ch3buf_din;
-               saved_wr   <= ~ch3buf_rnw;
-               saved_be   <= ch3buf_be;
-               ch         <= 2;
-               ch3_rq     <= 0;
-               command    <= CMD_ACTIVE;
-               state      <= STATE_WAIT;
-            end
-         end
-   
-         STATE_WAIT: state <= STATE_RW1;
-         STATE_RW1: begin
-            SDRAM_A <= cas_addr;
-            if(saved_wr) begin
-               command  <= CMD_WRITE;
-               begin kv260_sdram_dq_out <= saved_data[15:0]; kv260_sdram_dq_oe <= 1'b1; end
-               if(!ch) begin
-                  ch1_ready_ramclock  <= 1;
-                  state <= STATE_IDLE_2;
-               end
-               else begin
-                  state <= STATE_RW2;
-               end
-            end
-            else begin
-               command <= CMD_READ;
-               state   <= STATE_IDLE_9;
-                  if(ch == 0) data_ready_delay1[CAS_LATENCY+BURST_LENGTH] <= 1;
-               else if(ch == 1) data_ready_delay2[CAS_LATENCY+BURST_LENGTH] <= 1;
-               else             data_ready_delay3[CAS_LATENCY+BURST_LENGTH] <= 1;
-            end
-         end
-   
-         STATE_RW2: begin
-            if(ch == 1) begin
-               SDRAM_A[0]           <= 1;
-               command              <= CMD_WRITE;
-               begin kv260_sdram_dq_out <= saved_data[31:16]; kv260_sdram_dq_oe <= 1'b1; end
-               SDRAM_A[12:11]       <= ~saved_be[3:2];
-               if(~dmafifo_empty && (lastbank == dmafifo_adr[20:10])) begin
-                  cas_addr[8:0]     <= dmafifo_adr[9:1];
-                  saved_data        <= dmafifo_data;
-                  state             <= STATE_RW1;
-                  dmafifo_read      <= 1'b1;
-               end else begin
-                  state             <= STATE_IDLE_2;
-                  SDRAM_A[10]       <= 1;
-               end
-            end
-            else begin
-               state                <= STATE_IDLE_2;
-               SDRAM_A[10]          <= 1;
-               SDRAM_A[0]           <= 1;
-               command              <= CMD_WRITE;
-               begin kv260_sdram_dq_out <= saved_data[31:16]; kv260_sdram_dq_oe <= 1'b1; end
-               SDRAM_A[12:11]       <= ~saved_be[3:2];
-               ch3_ready_ramclock   <= 1;
-            end
-         end
-      endcase
-   
-      if (init) begin
-         state <= STATE_STARTUP;
-         refresh_count <= startup_refresh_max - sdram_startup_cycles;
-      end
-   end
-	else begin
-		SDRAM_A <= 'Z;
-		SDRAM_BA <= 'Z;
-		command <= 'Z;
-		chip <= 'Z;
-	end   
-end
-
-altddio_out
-#(
-	.extend_oe_disable("OFF"),
-	.intended_device_family("Cyclone V"),
-	.invert_output("OFF"),
-	.lpm_hint("UNUSED"),
-	.lpm_type("altddio_out"),
-	.oe_reg("UNREGISTERED"),
-	.power_up_high("OFF"),
-	.width(1)
-)
-sdramclk_ddr
-(
-	.datain_h(1'b0),
-	.datain_l(1'b1),
-	.outclock(clk),
-	.dataout(SDRAM_CLK),
-	.aclr(1'b0),
-	.aset(1'b0),
-	.oe(SDRAM_EN),
-	.outclocken(1'b1),
-	.sclr(1'b0),
-	.sset(1'b0)
-);
+				default: st <= ST_IDLE;
+			endcase
+		end
+	end
 
 endmodule
+/* verilator lint_on UNUSEDSIGNAL */

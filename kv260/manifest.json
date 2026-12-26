@@ -8,7 +8,7 @@
   "template_repo": "https://github.com/KriSTer-devel/Template_KriSTer",
   "main_repo": "https://github.com/KriSTer-devel/Main_KriSTer",
   "vivado_tcl": "kv260/build_psx_kv260.tcl",
-  "rtl_file_count": 33,
+  "rtl_file_count": 34,
   "pll": {
     "vco_mhz": 1000.0,
     "err_pct": 0.0035,

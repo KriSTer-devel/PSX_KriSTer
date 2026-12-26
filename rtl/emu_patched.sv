@@ -23,6 +23,14 @@
 
 module emu
 (
+	output wire [25:0] B_SDRAM_ADDR,
+	output wire [15:0] B_SDRAM_DIN,
+	input  wire [15:0] B_SDRAM_DOUT,
+	output wire        B_SDRAM_RD,
+	output wire        B_SDRAM_WR,
+	output wire [1:0]  B_SDRAM_DS,
+	input  wire        B_SDRAM_READY,
+	input  wire        B_SDRAM_ACK,
 	//Master input clock
 input         CLK_50M,
 
@@ -1476,7 +1484,16 @@ sdram sdram
 	.dmafifo_adr  (sdram_dmafifo_adr),
 	.dmafifo_data (sdram_dmafifo_data),
 	.dmafifo_empty(sdram_dmafifo_empty),
-	.dmafifo_read (sdram_dmafifo_read)
+	.dmafifo_read (sdram_dmafifo_read),
+	.b_clk        (CLK_50M),
+	.b_addr       (B_SDRAM_ADDR),
+	.b_din        (B_SDRAM_DIN),
+	.b_dout       (B_SDRAM_DOUT),
+	.b_rd         (B_SDRAM_RD),
+	.b_wr         (B_SDRAM_WR),
+	.b_ds         (B_SDRAM_DS),
+	.b_ready      (B_SDRAM_READY),
+	.b_ack        (B_SDRAM_ACK)
 );
 
 
