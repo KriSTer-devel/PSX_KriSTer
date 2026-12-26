@@ -5,9 +5,9 @@ KV260 port of **Sony PlayStation (PSX)** (`psx`) built on the [`KriSTer-devel`](
 ## Verification Status
 
 - **Category:** Console
-- **Status:** **WIP — REBUILDING WITH EXACT 1:2:3 PLL**
-- **Live HDMI Output:** 281x239 @ 59.83 Hz, AXI_ERR=0 (rebuilding exact 33.89/67.78/101.67 MHz PLL for BIOS/EXE load)
-- **Test Media:** Pending exact-PLL bitstream completion *(no ROMs or BIOS files are included in this repository)*
+- **Status:** **BUILT — BITSTREAM v4 READY (AWAITING LIVE HDMI TEST)**
+- **Live HDMI Output:** SDRAM_BASE_ADDR=0x50000000 + 64MB DDRAM aperture + linear cache burst; pending live HDMI capture
+- **Test Media:** Pending live KV260 BIOS/game verification *(no ROMs or BIOS files are included in this repository)*
 - **PLL:** VCO `1000.000 MHz` (err `0.0035%`)
 
 ## Upstream Attribution

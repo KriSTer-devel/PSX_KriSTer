@@ -18,6 +18,6 @@
     "clk1_divide": 15,
     "clk2_divide": 10
   },
-  "verification_status": "WIP \u2014 REBUILDING WITH EXACT 1:2:3 PLL",
-  "hdmi_status": "281x239 @ 59.83 Hz, AXI_ERR=0 (rebuilding exact 33.89/67.78/101.67 MHz PLL for BIOS/EXE load)"
+  "verification_status": "BUILT \u2014 BITSTREAM v4 READY (AWAITING LIVE HDMI TEST)",
+  "hdmi_status": "SDRAM_BASE_ADDR=0x50000000 + 64MB DDRAM aperture + linear cache burst; pending live HDMI capture"
 }
