@@ -1,0 +1,23 @@
+{
+  "core_id": "psx",
+  "krister_repo": "https://github.com/KriSTer-devel/PSX_KriSTer",
+  "name": "Sony PlayStation (PSX)",
+  "category": "Console",
+  "upstream_repo": "https://github.com/MiSTer-devel/PSX_MiSTer.git",
+  "upstream_commit": "63e2dd67b9524312af0c26c0ea8280f1ec010e96",
+  "template_repo": "https://github.com/KriSTer-devel/Template_KriSTer",
+  "main_repo": "https://github.com/KriSTer-devel/Main_KriSTer",
+  "vivado_tcl": "kv260/build_psx_kv260.tcl",
+  "rtl_file_count": 33,
+  "pll": {
+    "vco_mhz": 1000.0,
+    "err_pct": 0.0035,
+    "mult_f": 61.0,
+    "divclk_divide": 3,
+    "clk0_divide_f": 30.0,
+    "clk1_divide": 15,
+    "clk2_divide": 10
+  },
+  "verification_status": "WIP \u2014 REBUILDING WITH EXACT 1:2:3 PLL",
+  "hdmi_status": "281x239 @ 59.83 Hz, AXI_ERR=0 (rebuilding exact 33.89/67.78/101.67 MHz PLL for BIOS/EXE load)"
+}
